@@ -7,7 +7,7 @@
  *   - El host crea la sala y recibe un CODIGO NUMERICO de 10 digitos (su IP publica; el puerto sale de config.txt).
  *   - 2 vs 2: cada PS3 aporta 2 mandos locales; el host = jugadores 1 y 2, el que se une = jugadores 3 y 4.
  *     El nucleo recibe un multitap en el puerto 2 (Super Bomberman 3, etc.).
- *   - Los juegos con chip Super FX no se cargan en esta version.
+ *   - Los juegos con chip Super FX se cargan desde la v0.3.4 (antes se rechazaban).
  *
  * Se compila de 2 formas:
  *   -DNESNET_PS3   -> aplicacion real para PS3
@@ -2475,7 +2475,7 @@ static void hr_btns(const HrBtn *b, int n, const char *hint)
         x = tx + hr_tw(HF_OM16, b[i].label, 0) + 70;
     }
     if (hint && hint[0]) hr_text(HF_MS13, x, 676, hint, HC_DIM, "lm", 0);
-    hr_text(HF_OM14, 1160, 676, "V0.3.3", HC_DIM, "rm", 0);
+    hr_text(HF_OM14, 1160, 676, "V0.3.4", HC_DIM, "rm", 0);
 }
 
 /* encabezado de las pantallas internas: titulo grande con subrayado celeste, subtitulo y marca arriba a la derecha */
@@ -3730,12 +3730,8 @@ static int rom_load(int idx)
     g_rom_why = "";
     snprintf(path, sizeof path, "%s/roms/%s", g_dir, g_roms[idx].name);
     if (!read_rom_file(path, &buf, &sz, inner, sizeof inner)) { logf_("roms: no pude leer %s", path); if (path_is_zip(path)) g_rom_why = "NO PUDE ABRIR EL .ZIP"; return 0; }
-    if (snes_is_superfx(buf, sz)) {
-        free(buf);
-        g_rom_why = "JUEGO CON CHIP SUPER FX: NO SOPORTADO";
-        logf_("roms: %s trae el chip Super FX: no soportado en esta version", g_roms[idx].name);
-        return 0;
-    }
+    if (snes_is_superfx(buf, sz))           /* v0.3.4: el Super FX ya se acepta (el nucleo Snes9x 2010 lo emula); solo se anota */
+        logf_("roms: %s trae el chip Super FX (activado desde la v0.3.4)", g_roms[idx].name);
     free(g_rom);
     g_rom = buf;
     g_romsz = sz;
@@ -5635,7 +5631,7 @@ static void hr_show_draw(const char *l1, const char *l2, const char *l3)
     if (l1) { hr_fit(HF_OB19, l1, 540, t, sizeof t); hr_text(HF_OB19, 640, 322, t, HC_CY, "cm", 0); }
     if (l2) { hr_fit(HF_MS17, l2, 540, t, sizeof t); hr_text(HF_MS17, 640, 380, t, HC_TXT, "cm", 0); }
     if (l3) { hr_fit(HF_MS15, l3, 540, t, sizeof t); hr_text(HF_MS15, 640, 424, t, HC_DIM, "cm", 0); }
-    hr_text(HF_OM14, 1160, 676, "V0.3.3", HC_DIM, "rm", 0);
+    hr_text(HF_OM14, 1160, 676, "V0.3.4", HC_DIM, "rm", 0);
 }
 
 static void hr_menu_draw(int sel, int has_rom, const char *rom_name)
@@ -6576,7 +6572,7 @@ static void app_prepare(const char *argv0)
         rename(p, q);                     /* conserva el log de la vez anterior */
         g_log = fopen(p, "w");
     }
-    logf_("SilverSky v0.3.3 (huella online rapida, 1 de cada 4 cuadros; ROMs en .zip; al cerrar el menu R3 los botones apretados no llegan al juego; menus nuevos a 1280x720 con caratulas en covers/; menu en partida con R3; 6 ranuras de estado; O sale al XMB desde el menu principal; estados guardados online: guarda y carga el host; menus siempre a pantalla completa; codigo de sala guardado al unirse; salto de dibujo si va atrasado) - dir=%s", g_dir);
+    logf_("SilverSky v0.3.4 (Super FX activado; huella online rapida, 1 de cada 4 cuadros; ROMs en .zip; al cerrar el menu R3 los botones apretados no llegan al juego; menus nuevos a 1280x720 con caratulas en covers/; menu en partida con R3; 6 ranuras de estado; O sale al XMB desde el menu principal; estados guardados online: guarda y carga el host; menus siempre a pantalla completa; codigo de sala guardado al unirse; salto de dibujo si va atrasado) - dir=%s", g_dir);
     cfg_load();
     logf_("config: res=%d render=%s zoom=%d audio=%s", g_cfg.res, g_cfg.render ? "cpu" : "gpu", g_cfg.zoom, g_cfg.audio ? "on" : "off");
     opts_load();                          /* v1.8.2: pantalla y mandos guardados en opciones.txt */
