@@ -9,6 +9,7 @@
  *     El nucleo recibe un multitap en el puerto 2 (Super Bomberman 3, etc.).
  *   - Los juegos con chip Super FX se cargan desde la v0.3.4 (antes se rechazaban).
  *   - v0.3.5: capturas con L2 (PNG comprimido), visor de capturas (borrar / copiar a USB) y trucos en SOLO.
+ *   - v0.3.6: la captura se guarda en un hilo aparte (el juego ya no se detiene al apretar L2; en online el otro tampoco espera).
  *
  * Se compila de 2 formas:
  *   -DNESNET_PS3   -> aplicacion real para PS3
@@ -31,6 +32,7 @@
 #include <ppu-types.h>
 #include <malloc.h>
 #include <sys/process.h>
+#include <sys/thread.h>
 #include <sys/systime.h>
 #include <io/pad.h>
 #include <rsx/rsx.h>
@@ -48,6 +50,7 @@ SYS_PROCESS_PARAM(1001, 0x100000);
 int closesocket(int s);      /* definida en libnet, pero sin prototipo en las cabeceras */
 #else
 #include <time.h>
+#include <pthread.h>
 #include <signal.h>
 #include <poll.h>
 #include <fcntl.h>
@@ -2486,7 +2489,7 @@ static void hr_btns(const HrBtn *b, int n, const char *hint)
         x = tx + hr_tw(HF_OM16, b[i].label, 0) + 70;
     }
     if (hint && hint[0]) hr_text(HF_MS13, x, 676, hint, HC_DIM, "lm", 0);
-    hr_text(HF_OM14, 1160, 676, "V0.3.5", HC_DIM, "rm", 0);
+    hr_text(HF_OM14, 1160, 676, "V0.3.6", HC_DIM, "rm", 0);
 }
 
 /* encabezado de las pantallas internas: titulo grande con subrayado celeste, subtitulo y marca arriba a la derecha */
@@ -4173,18 +4176,128 @@ static int file_exists(const char *path) { FILE *f = fopen(path, "rb"); if (!f) 
 static char g_shot_last[48];                  /* ROM de la ultima captura y su ultimo numero (para no revisar desde el 1 cada vez) */
 static int  g_shot_n;
 
-/* Guarda la captura de 'fb'. Devuelve el numero de la captura (1..9999) o 0 si fallo */
-static int shot_take(const uint32_t *fb)
+/* v0.3.6: la captura se guarda en un hilo aparte. El hilo principal solo copia la imagen (256x240, menos de 1 ms) y sigue;
+ * el PNG (filtro + deflate) y la escritura al disco los hace el hilo. Asi el juego no se detiene y en online el otro no espera.
+ * El hilo no toca nada del juego ni de la red, no escribe en el log ni en la pantalla: deja el resultado y el hilo principal
+ * lo anota y avisa (shot_poll, una vez por cuadro). Solo hay una captura en curso a la vez. */
+static uint32_t g_shotj_fb[SCR_W * SCR_H];    /* copia de la imagen para el hilo */
+static char     g_shotj_base[48];             /* nombre de la ROM ya limpio */
+static int      g_shotj_mode, g_shotj_dw, g_shotj_z;
+static int      g_shotj_busy;                 /* 1 = hay un hilo trabajando (solo lo cambia el hilo principal) */
+static volatile int g_shotj_done;             /* lo pone el hilo al terminar */
+static int      g_shotj_n, g_shotj_w, g_shotj_h;   /* resultado: numero (0 = fallo), ancho y alto */
+static uint32_t g_shotj_t0, g_shotj_ms;       /* inicio y duracion del guardado */
+static unsigned long long g_shotj_pause_us;   /* lo que se detuvo el hilo principal (copia + crear el hilo) */
+static char     g_shotj_msg[520];             /* aviso de error del hilo (vacio = bien) */
+static int      g_shotj_bg;                   /* 1 = se guardo en el hilo, 0 = sin hilo */
+
+/* trabajo del hilo: numero libre, PNG temporal, renombrar. Usa solo las copias de arriba. */
+static void shot_job(void)
 {
-    char dir[320], base[48], path[420], tmp[440];
-    int dw = 1280, dh = 720, z = 3, mode, n, w = 0, h = 0, k = 0;
-    uint32_t t0 = now_ms();
-    size_t len, dot, j;
-    shot_geometry(&dw, &dh, &z);
-    (void)dh;
-    mode = g_cfg.render ? g_screen : 0;       /* con el dibujo por GPU la pantalla siempre es ORIGINAL */
+    char dir[320], path[420], tmp[440];
+    int n, w = 0, h = 0;
+    g_shotj_msg[0] = 0;
+    g_shotj_n = 0;
     snprintf(dir, sizeof dir, "%s/screenshots", g_dir);
     mkdir(dir, 0777);
+    if (strcmp(g_shotj_base, g_shot_last)) { snprintf(g_shot_last, sizeof g_shot_last, "%s", g_shotj_base); g_shot_n = 0; }
+    for (n = g_shot_n + 1; n < 10000; n++) {
+        snprintf(path, sizeof path, "%s/%s_%04d.png", dir, g_shotj_base, n);
+        if (!file_exists(path)) break;
+    }
+    if (n >= 10000) { snprintf(g_shotj_msg, sizeof g_shotj_msg, "AVISO: captura: ya hay 9999 capturas de este juego"); goto fin; }
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    if (!shot_write_png(tmp, g_shotj_fb, g_shotj_mode, g_shotj_dw, g_shotj_z, &w, &h)) {
+        snprintf(g_shotj_msg, sizeof g_shotj_msg, "AVISO: captura: no pude escribir %s (errno=%d)", tmp, errno); goto fin;
+    }
+    remove(path);
+    if (rename(tmp, path) != 0) { snprintf(g_shotj_msg, sizeof g_shotj_msg, "AVISO: captura: no pude renombrar (queda %s)", tmp); goto fin; }
+    g_shot_n = n;
+    g_shotj_n = n; g_shotj_w = w; g_shotj_h = h;
+    snprintf(g_shotj_msg, sizeof g_shotj_msg, "%s", path);
+fin:
+    g_shotj_ms = now_ms() - g_shotj_t0;
+}
+
+#ifdef NESNET_PS3
+static sys_ppu_thread_t g_shotj_tid;
+static void shot_thread(void *a)
+{
+    (void)a;
+    shot_job();
+    __sync_synchronize();                     /* el resultado queda escrito antes de avisar */
+    g_shotj_done = 1;
+    sysThreadExit(0);
+}
+/* prioridad 1500: menos que el hilo principal (1000), para no quitarle tiempo al juego; la PS3 tiene 2 hilos de hardware */
+static int shot_thread_start(void) { return sysThreadCreate(&g_shotj_tid, shot_thread, NULL, 1500, 0x20000, THREAD_JOINABLE, (char *)"captura") == 0; }
+static void shot_thread_join(void) { u64 r = 0; sysThreadJoin(g_shotj_tid, &r); }
+#else
+static pthread_t g_shotj_tid;
+static void *shot_thread(void *a)
+{
+    (void)a;
+    { const char *e = getenv("NESNET_SHOTSLOW"); if (e) usleep((useconds_t)atoi(e) * 1000u); }   /* prueba: hilo lento a proposito */
+    shot_job();
+    __sync_synchronize();
+    g_shotj_done = 1;
+    return NULL;
+}
+static int shot_thread_start(void) { if (getenv("NESNET_SHOTNOTHREAD")) return 0; return pthread_create(&g_shotj_tid, NULL, shot_thread, NULL) == 0; }
+static void shot_thread_join(void) { pthread_join(g_shotj_tid, NULL); }
+#endif
+
+/* anota en el log y avisa en pantalla el resultado de la ultima captura */
+static void shot_report(void)
+{
+    char tb[48];
+    if (g_shotj_n > 0) {
+        logf_("captura: guardada %s (%dx%d, pantalla=%s) en %u ms %s; el juego se detuvo %u us",
+              g_shotj_msg, g_shotj_w, g_shotj_h, screen_names[g_shotj_mode], (unsigned)g_shotj_ms,
+              g_shotj_bg ? "en segundo plano" : "sin hilo", (unsigned)g_shotj_pause_us);
+        snprintf(tb, sizeof tb, "CAPTURA GUARDADA %04d", g_shotj_n);
+    } else {
+        logf_("%s", g_shotj_msg[0] ? g_shotj_msg : "AVISO: captura: fallo");
+        snprintf(tb, sizeof tb, "NO SE PUDO GUARDAR LA CAPTURA");
+    }
+    toast(tb);
+}
+
+/* una vez por cuadro: si el hilo ya termino, lo recoge y avisa */
+static void shot_poll(void)
+{
+    if (!g_shotj_busy || !g_shotj_done) return;
+    __sync_synchronize();
+    shot_thread_join();
+    g_shotj_busy = 0;
+    shot_report();
+}
+
+/* espera a que termine la captura en curso (al salir de la partida, para que el visor la vea entera) */
+static void shot_wait(void)
+{
+    if (!g_shotj_busy) return;
+    shot_thread_join();
+    __sync_synchronize();
+    g_shotj_busy = 0;
+    shot_report();
+}
+
+/* Toma la captura de la imagen del juego (g_fb, todavia sin textos): copia y la guarda el hilo */
+static void shot_do(void)
+{
+    int dw = 1280, dh = 720, z = 3, k = 0;
+    size_t len, dot, j;
+    unsigned long long u0 = now_us();
+    if (g_shotj_busy) {                       /* todavia se guarda la anterior (L2 muy seguido): esta no se toma */
+        logf_("captura: L2 ignorado, todavia se guarda la anterior");
+        toast("ESPERA: GUARDANDO LA CAPTURA ANTERIOR");
+        return;
+    }
+    shot_geometry(&dw, &dh, &z);
+    (void)dh;
+    g_shotj_mode = g_cfg.render ? g_screen : 0;   /* con el dibujo por GPU la pantalla siempre es ORIGINAL */
+    g_shotj_dw = dw; g_shotj_z = z;
     /* nombre: la ROM sin extension; solo letras, numeros, - y _ (lo demas pasa a _) */
     len = strlen(g_rom_name);
     dot = len;
@@ -4192,33 +4305,26 @@ static int shot_take(const uint32_t *fb)
     if (dot == 0) dot = len;
     for (j = 0; j < dot && k < 40; j++) {
         char c = g_rom_name[j];
-        base[k++] = (char)(((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-' || c == '_') ? c : '_');
+        g_shotj_base[k++] = (char)(((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-' || c == '_') ? c : '_');
     }
-    base[k] = 0;
-    if (!base[0]) snprintf(base, sizeof base, "captura");
-    if (strcmp(base, g_shot_last)) { snprintf(g_shot_last, sizeof g_shot_last, "%s", base); g_shot_n = 0; }
-    for (n = g_shot_n + 1; n < 10000; n++) {
-        snprintf(path, sizeof path, "%s/%s_%04d.png", dir, base, n);
-        if (!file_exists(path)) break;
+    g_shotj_base[k] = 0;
+    if (!g_shotj_base[0]) snprintf(g_shotj_base, sizeof g_shotj_base, "captura");
+    memcpy(g_shotj_fb, g_fb, sizeof g_shotj_fb);
+    (void)png_crc_upd(0, NULL, 0);            /* la tabla del CRC se arma aqui, no en el hilo */
+    g_shotj_t0 = now_ms();
+    g_shotj_done = 0;
+    __sync_synchronize();
+    if (shot_thread_start()) {
+        g_shotj_busy = 1;
+        g_shotj_bg = 1;
+        g_shotj_pause_us = now_us() - u0;
+    } else {                                  /* sin hilo: se guarda aqui mismo, como en la v0.3.5 */
+        logf_("AVISO: captura: no pude crear el hilo; se guarda sin hilo (el juego se detiene un momento)");
+        g_shotj_bg = 0;
+        shot_job();
+        g_shotj_pause_us = now_us() - u0;
+        shot_report();
     }
-    if (n >= 10000) { logf_("AVISO: captura: ya hay 9999 capturas de este juego"); return 0; }
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    if (!shot_write_png(tmp, fb, mode, dw, z, &w, &h)) { logf_("AVISO: captura: no pude escribir %s (errno=%d)", tmp, errno); return 0; }
-    remove(path);
-    if (rename(tmp, path) != 0) { logf_("AVISO: captura: no pude renombrar (queda %s)", tmp); return 0; }
-    g_shot_n = n;
-    logf_("captura: guardada %s (%dx%d, pantalla=%s) en %u ms", path, w, h, screen_names[mode], (unsigned)(now_ms() - t0));
-    return n;
-}
-
-/* Toma la captura de la imagen del juego (g_fb, todavia sin textos) y avisa en pantalla */
-static void shot_do(void)
-{
-    char tb[48];
-    int n = shot_take(g_fb);
-    if (n > 0) snprintf(tb, sizeof tb, "CAPTURA GUARDADA %04d", n);
-    else snprintf(tb, sizeof tb, "NO SE PUDO GUARDAR LA CAPTURA");
-    toast(tb);
 }
 
 static void state_path(int slot, char *out, size_t cap)
@@ -5502,6 +5608,7 @@ static int session_loop(int role, int D, uint32_t maxframes)
         g_vid_fresh = 0;
         step_frame4(p1, p2, p3, p4);
         g_hash_now = 1;
+        shot_poll();                                                     /* v0.3.6: recoge la captura que se guardaba en el hilo */
         if (g_shot_req && g_vid_fresh) { g_shot_req = 0; shot_do(); }   /* v0.3.5: captura limpia: g_fb todavia no tiene textos */
 
         mine_f[frame % RING] = frame;
@@ -5537,6 +5644,7 @@ static int session_loop(int role, int D, uint32_t maxframes)
     }
 out:
     if (g_cht_applied) { retro_cheat_reset(); g_cht_applied = 0; }   /* v0.3.5: se quitan los trucos con el mismo juego cargado */
+    shot_wait();                            /* v0.3.6: termina de guardar la captura en curso antes de volver a los menus */
     g_ingame = 0;                           /* v0.2.6: al salir de la partida, los menus vuelven a MENU_SCREEN */
     free(st_in);                            /* v0.2.7: estado pendiente que nunca llego a cargarse */
     st_in = NULL;
@@ -5965,7 +6073,7 @@ static void hr_show_draw(const char *l1, const char *l2, const char *l3)
     if (l1) { hr_fit(HF_OB19, l1, 540, t, sizeof t); hr_text(HF_OB19, 640, 322, t, HC_CY, "cm", 0); }
     if (l2) { hr_fit(HF_MS17, l2, 540, t, sizeof t); hr_text(HF_MS17, 640, 380, t, HC_TXT, "cm", 0); }
     if (l3) { hr_fit(HF_MS15, l3, 540, t, sizeof t); hr_text(HF_MS15, 640, 424, t, HC_DIM, "cm", 0); }
-    hr_text(HF_OM14, 1160, 676, "V0.3.5", HC_DIM, "rm", 0);
+    hr_text(HF_OM14, 1160, 676, "V0.3.6", HC_DIM, "rm", 0);
 }
 
 static void hr_menu_draw(int sel, int has_rom, const char *rom_name)
@@ -7579,7 +7687,7 @@ static void app_prepare(const char *argv0)
         rename(p, q);                     /* conserva el log de la vez anterior */
         g_log = fopen(p, "w");
     }
-    logf_("SilverSky v0.3.5 (capturas con L2 en PNG comprimido; visor de capturas con borrar y copiar a USB; trucos en SOLO; Super FX activado; huella online rapida, 1 de cada 4 cuadros; ROMs en .zip; al cerrar el menu R3 los botones apretados no llegan al juego; menus nuevos a 1280x720 con caratulas en covers/; menu en partida con R3; 6 ranuras de estado; O sale al XMB desde el menu principal; estados guardados online: guarda y carga el host; menus siempre a pantalla completa; codigo de sala guardado al unirse; salto de dibujo si va atrasado) - dir=%s", g_dir);
+    logf_("SilverSky v0.3.6 (captura guardada en segundo plano, sin pausa; capturas con L2 en PNG comprimido; visor de capturas con borrar y copiar a USB; trucos en SOLO; Super FX activado; huella online rapida, 1 de cada 4 cuadros; ROMs en .zip; al cerrar el menu R3 los botones apretados no llegan al juego; menus nuevos a 1280x720 con caratulas en covers/; menu en partida con R3; 6 ranuras de estado; O sale al XMB desde el menu principal; estados guardados online: guarda y carga el host; menus siempre a pantalla completa; codigo de sala guardado al unirse; salto de dibujo si va atrasado) - dir=%s", g_dir);
     cfg_load();
     logf_("config: res=%d render=%s zoom=%d audio=%s", g_cfg.res, g_cfg.render ? "cpu" : "gpu", g_cfg.zoom, g_cfg.audio ? "on" : "off");
     opts_load();                          /* v1.8.2: pantalla y mandos guardados en opciones.txt */
