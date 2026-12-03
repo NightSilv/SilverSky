@@ -2496,7 +2496,7 @@ static void hr_btns(const HrBtn *b, int n, const char *hint)
         x = tx + hr_tw(HF_OM16, b[i].label, 0) + 70;
     }
     if (hint && hint[0]) hr_text(HF_MS13, x, 676, hint, HC_DIM, "lm", 0);
-    hr_text(HF_OM14, 1160, 676, "V0.3.7", HC_DIM, "rm", 0);
+    hr_text(HF_OM14, 1160, 676, "V0.3.8", HC_DIM, "rm", 0);
 }
 
 /* encabezado de las pantallas internas: titulo grande con subrayado celeste, subtitulo y marca arriba a la derecha */
@@ -6093,7 +6093,7 @@ static void hr_show_draw(const char *l1, const char *l2, const char *l3)
     if (l1) { hr_fit(HF_OB19, l1, 540, t, sizeof t); hr_text(HF_OB19, 640, 322, t, HC_CY, "cm", 0); }
     if (l2) { hr_fit(HF_MS17, l2, 540, t, sizeof t); hr_text(HF_MS17, 640, 380, t, HC_TXT, "cm", 0); }
     if (l3) { hr_fit(HF_MS15, l3, 540, t, sizeof t); hr_text(HF_MS15, 640, 424, t, HC_DIM, "cm", 0); }
-    hr_text(HF_OM14, 1160, 676, "V0.3.7", HC_DIM, "rm", 0);
+    hr_text(HF_OM14, 1160, 676, "V0.3.8", HC_DIM, "rm", 0);
 }
 
 static void hr_menu_draw(int sel, int has_rom, const char *rom_name)
@@ -6459,7 +6459,7 @@ static void shots_to_usb(char *l1, char *l2, size_t cap)
     int i, k = 0, total, ok = 0, bad = 0, only = sh_nmarks() > 0;
     total = only ? sh_nmarks() : g_sh_n;
     if (g_sh_n == 0) { snprintf(l1, cap, "NO HAY CAPTURAS PARA COPIAR"); l2[0] = 0; return; }
-    if (!usb_find(usb, sizeof usb)) { snprintf(l1, cap, "NO ENCONTRÉ NINGÚN USB"); snprintf(l2, cap, "Conecta un USB (FAT32) a la PS3 y vuelve a intentar."); return; }
+    if (!usb_find(usb, sizeof usb)) { snprintf(l1, cap, "NO ENCONTRÉ NINGÚN USB"); snprintf(l2, cap, "Conecta un USB (FAT32) y reintenta."); return; }
     snprintf(dir, sizeof dir, "%s/SilverSky", usb);
     mkdir(dir, 0777);
     snprintf(dir, sizeof dir, "%s/SilverSky/screenshots", usb);
@@ -7736,7 +7736,7 @@ static void app_prepare(const char *argv0)
         rename(p, q);                     /* conserva el log de la vez anterior */
         g_log = fopen(p, "w");
     }
-    logf_("SilverSky v0.3.7 (visor de capturas con marcar; captura guardada en segundo plano, sin pausa; capturas con L2 en PNG comprimido; visor de capturas con borrar y copiar a USB; trucos en SOLO; Super FX activado; huella online rapida, 1 de cada 4 cuadros; ROMs en .zip; al cerrar el menu R3 los botones apretados no llegan al juego; menus nuevos a 1280x720 con caratulas en covers/; menu en partida con R3; 6 ranuras de estado; O sale al XMB desde el menu principal; estados guardados online: guarda y carga el host; menus siempre a pantalla completa; codigo de sala guardado al unirse; salto de dibujo si va atrasado) - dir=%s", g_dir);
+    logf_("SilverSky v0.3.8 (mensaje del USB completo; visor de capturas con marcar; captura guardada en segundo plano, sin pausa; capturas con L2 en PNG comprimido; visor de capturas con borrar y copiar a USB; trucos en SOLO; Super FX activado; huella online rapida, 1 de cada 4 cuadros; ROMs en .zip; al cerrar el menu R3 los botones apretados no llegan al juego; menus nuevos a 1280x720 con caratulas en covers/; menu en partida con R3; 6 ranuras de estado; O sale al XMB desde el menu principal; estados guardados online: guarda y carga el host; menus siempre a pantalla completa; codigo de sala guardado al unirse; salto de dibujo si va atrasado) - dir=%s", g_dir);
     cfg_load();
     logf_("config: res=%d render=%s zoom=%d audio=%s", g_cfg.res, g_cfg.render ? "cpu" : "gpu", g_cfg.zoom, g_cfg.audio ? "on" : "off");
     opts_load();                          /* v1.8.2: pantalla y mandos guardados en opciones.txt */
